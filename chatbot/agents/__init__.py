@@ -22,7 +22,7 @@ class BaseAgent:
 		if not api_key:
 			frappe.log_error("Gemini API key not configured", "Agent System")
 		genai.configure(api_key=api_key)
-		self._model = genai.GenerativeModel("gemini-2.5-flash")
+		self._model = genai.GenerativeModel("gemini-3.1-flash-lite")
 
 	def _format_context(self, context: dict) -> str:
 		parts = []

@@ -24,16 +24,22 @@ def _server_url():
 
 
 def _agent_name():
-	return frappe.conf.get("opencode_agent") or "frappe-developer"
+	return frappe.conf.get("opencode_agent") or "build"
 
 
 def _request_timeout():
 	return frappe.conf.get("opencode_timeout") or 600
 
 
+def _auth():
+	pw = frappe.conf.get("opencode_server_password") or os.environ.get("OPENCODE_SERVER_PASSWORD")
+	if pw:
+		return ("opencode", pw)
+	return None
+
 def _server_available() -> bool:
 	try:
-		resp = requests.get(f"{_server_url()}/global/health", timeout=3)
+		resp = requests.get(f"{_server_url()}/global/health", auth=_auth(), timeout=3)
 		return resp.ok
 	except Exception:
 		return False
@@ -53,12 +59,13 @@ def get_or_create_opencode_session(conversation_id) -> str:
 		return row
 
 	resp = requests.post(
-		f"{_server_url()}/session",
+		f"{_server_url()}/api/session",
 		json={"title": f"chatbot conversation {conversation_id}"},
+		auth=_auth(),
 		timeout=10,
 	)
 	resp.raise_for_status()
-	session_id = resp.json()["id"]
+	session_id = resp.json()["data"]["id"]
 
 	existing = frappe.db.exists("OpenCode Session", {"conversation_id": conversation_id})
 	if existing:
@@ -76,7 +83,7 @@ def get_or_create_opencode_session(conversation_id) -> str:
 	return session_id
 
 
-def _set_session_state(conversation_id, status, result=None, error=None):
+def _set_session_state(conversation_id, status, result=None, error=None, session_id=None):
 	result_payload = {}
 	if result:
 		result_payload["reply"] = result.get("reply", "")
@@ -91,7 +98,18 @@ def _set_session_state(conversation_id, status, result=None, error=None):
 		update_fields = {"status": status}
 		if result_payload:
 			update_fields["result"] = json.dumps(result_payload, default=str)
+		if session_id:
+			update_fields["opencode_session"] = session_id
 		frappe.db.set_value("OpenCode Session", existing, update_fields)
+		frappe.db.commit()
+	else:
+		frappe.get_doc({
+			"doctype": "OpenCode Session",
+			"conversation_id": conversation_id,
+			"opencode_session": session_id or f"pending-{conversation_id}",
+			"status": status,
+			"result": json.dumps(result_payload, default=str) if result_payload else None,
+		}).insert(ignore_permissions=True)
 		frappe.db.commit()
 
 
@@ -164,32 +182,53 @@ def _build_upload_note(message, conversation_id):
 	return f"{message}\n\n## Uploaded files (available on disk)\n{pointer}\n", note
 
 
+def _extract_reply_opencode_v2(messages):
+	texts = []
+	assistants = [m for m in (messages or []) if m.get("type") == "assistant"]
+	if not assistants:
+		return ""
+	last = max(assistants, key=lambda m: (m.get("time", {}).get("completed") or m.get("time", {}).get("created") or 0))
+	for part in last.get("content", []) or []:
+		if isinstance(part, dict) and part.get("type") == "text" and part.get("text"):
+			texts.append(part["text"])
+	return "\n".join(texts).strip()
+
+
 def _run_agent_background(conversation_id, message, session_id, user):
 	"""Run the opencode agent in a background RQ worker."""
 	try:
-		_set_session_state(conversation_id, "processing")
+		_set_session_state(conversation_id, "processing", session_id=session_id)
 
 		prompt, _note = _build_upload_note(message, conversation_id)
 
-		msg_resp = requests.post(
-			f"{_server_url()}/session/{session_id}/message",
-			json={
-				"parts": [{"type": "text", "text": prompt}],
-				"agent": _agent_name(),
-			},
+		prompt_resp = requests.post(
+			f"{_server_url()}/api/session/{session_id}/prompt",
+			json={"text": prompt},
+			auth=_auth(),
+			timeout=30,
+		)
+		prompt_resp.raise_for_status()
+
+		wait_resp = requests.post(
+			f"{_server_url()}/api/experimental/session/{session_id}/wait",
+			auth=_auth(),
 			timeout=_request_timeout(),
 		)
-		msg_resp.raise_for_status()
-		payload = msg_resp.json()
+		wait_resp.raise_for_status()
 
-		reply = _extract_reply(payload) or "The developer agent produced no response."
-		files = _collect_file_changes(payload)
+		msgs_resp = requests.get(
+			f"{_server_url()}/api/session/{session_id}/message",
+			auth=_auth(),
+			timeout=30,
+		)
+		msgs_resp.raise_for_status()
+		messages = msgs_resp.json().get("data", [])
+
+		reply = _extract_reply_opencode_v2(messages) or "The developer agent produced no response."
 
 		result = {"reply": reply}
-		if files:
-			result["action"] = {"type": "files_modified", "files": files}
 
-		_set_session_state(conversation_id, "done", result=result)
+		_set_session_state(conversation_id, "done", result=result, session_id=session_id)
 
 	except Exception as exc:
 		frappe.log_error(frappe.get_traceback(), "Agent API background error")
@@ -200,7 +239,7 @@ def _run_agent_background(conversation_id, message, session_id, user):
 # Whitelisted HTTP endpoints
 # ---------------------------------------------------------------------------
 
-@frappe.whitelist()
+@frappe.whitelist(allow_guest=True)
 def agent_chat(message, conversation_id=None, client_id=None):
 	"""Enqueue the agent prompt and return immediately (< 1s)."""
 	user = frappe.session.user or "Guest"
@@ -219,12 +258,12 @@ def agent_chat(message, conversation_id=None, client_id=None):
 	else:
 		conversation_id = f"adhoc-{frappe.utils.now_datetime().strftime('%Y%m%d%H%M%S')}"
 		resp = requests.post(
-			f"{_server_url()}/session", json={"title": "ad-hoc chatbot run"}, timeout=10
+			f"{_server_url()}/api/session", json={"title": "ad-hoc chatbot run"}, auth=_auth(), timeout=10
 		)
 		resp.raise_for_status()
-		session_id = resp.json()["id"]
+		session_id = resp.json()["data"]["id"]
 
-	_set_session_state(conversation_id, "processing")
+	_set_session_state(conversation_id, "processing", session_id=session_id)
 
 	frappe.enqueue(
 		"chatbot.agent_api._run_agent_background",
@@ -240,8 +279,10 @@ def agent_chat(message, conversation_id=None, client_id=None):
 
 	return {"status": "processing", "conversation_id": conversation_id}
 
+	return {"status": "processing", "conversation_id": conversation_id}
 
-@frappe.whitelist()
+
+@frappe.whitelist(allow_guest=True)
 def attach_files(conversation_id=None, files=None):
 	"""Register uploaded files for a conversation so the agent knows about them.
 
@@ -317,7 +358,7 @@ def _resolve_file_path(file_name_or_url):
 	return ""
 
 
-@frappe.whitelist()
+@frappe.whitelist(allow_guest=True)
 def agent_result(conversation_id):
 	"""Poll endpoint: return the current status."""
 	if not conversation_id:
@@ -352,7 +393,7 @@ def agent_result(conversation_id):
 	return {"status": status}
 
 
-@frappe.whitelist()
+@frappe.whitelist(allow_guest=True)
 def agent_status():
 	"""Returns whether the local developer agent server is reachable."""
 	return {

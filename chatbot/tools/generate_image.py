@@ -2,7 +2,8 @@ import frappe
 from openai import OpenAI
 from chatbot.tools import Tool, ToolRegistry
 
-client = OpenAI(api_key=frappe.conf.get("openai_api_key"))
+def _client():
+	return OpenAI(api_key=frappe.conf.get("openai_api_key"))
 
 
 class GenerateImageTool(Tool):
@@ -29,7 +30,7 @@ class GenerateImageTool(Tool):
 			return {"reply": "Image generation is not configured — no OpenAI API key is set on this site."}
 
 		try:
-			response = client.images.generate(
+			response = _client().images.generate(
 				model="gpt-image-1",
 				prompt=prompt,
 				n=1,

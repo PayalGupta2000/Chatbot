@@ -1,6 +1,7 @@
 import frappe
 import google.generativeai as genai
 import base64
+import os
 import json
 
 from chatbot.tools import ToolRegistry, extract_function_call
@@ -9,7 +10,7 @@ from chatbot.agents.master_agent import master_agent
 from chatbot.proactive_engine import get_proactive_insights
 
 genai.configure(api_key=frappe.conf.get("gemini_api_key") or "")
-model = genai.GenerativeModel("gemini-2.5-flash")
+model = genai.GenerativeModel("gemini-3.1-flash-lite")
 
 SYSTEM_PROMPT = """You are an advanced AI assistant inside the ERPNext system with multi-agent orchestration, proactive intelligence, and deep system integration.
 
@@ -84,24 +85,25 @@ Use the `get_insights` endpoint to proactively surface issues.
 
 def save_memory(user, message, response, context=None, tool_used=None):
 	existing = frappe.db.exists("AI Chat Memory", {"user": user})
+	values = {
+		"message": message,
+		"conversation": response,
+		"context": context,
+		"tool_used": tool_used,
+	}
 	if existing:
-		frappe.db.set_value("AI Chat Memory", existing, {
-			"message": message,
-			"conversation": response,
-			"context": context,
-			"tool_used": tool_used,
-		})
-	else:
-		frappe.get_doc(
-			{
-				"doctype": "AI Chat Memory",
-				"user": user,
-				"message": message,
-				"conversation": response,
-				"context": context,
-				"tool_used": tool_used,
-			}
-		).insert(ignore_permissions=True)
+		frappe.db.set_value("AI Chat Memory", existing, values)
+		frappe.db.commit()
+		return
+	try:
+		frappe.get_doc({"doctype": "AI Chat Memory", "user": user, **values}).insert(ignore_permissions=True)
+		frappe.db.commit()
+	except Exception:
+		try:
+			frappe.db.set_value("AI Chat Memory", user, values)
+		except Exception:
+			pass
+		frappe.db.commit()
 
 
 def get_memory(user):
@@ -217,6 +219,10 @@ def chat(message, document_content=None, image_data=None, image_mime_type=None, 
 	if not message:
 		frappe.throw("Please enter a message.")
 
+	api_key = frappe.conf.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+	if api_key:
+		genai.configure(api_key=api_key)
+
 	memory = get_memory(user)
 
 	discover_plugins()
@@ -261,13 +267,13 @@ def chat(message, document_content=None, image_data=None, image_mime_type=None, 
 	try:
 		if has_image:
 			contents = _build_multimodal_content(message, image_data, image_mime_type, document_content, memory, target_language)
-			response = model.generate_content(contents, tools=tools or None)
+			response = genai.GenerativeModel("gemini-3.1-flash-lite").generate_content(contents, tools=tools or None)
 		else:
 			prompt = _build_prompt(message, document_content, memory, target_language)
 			if tools:
-				response = model.generate_content(prompt, tools=tools)
+				response = genai.GenerativeModel("gemini-3.1-flash-lite").generate_content(prompt, tools=tools)
 			else:
-				response = model.generate_content(prompt)
+				response = genai.GenerativeModel("gemini-3.1-flash-lite").generate_content(prompt)
 	except Exception as e:
 		frappe.log_error(frappe.get_traceback(), "AI Chat Generation Error")
 		return {"reply": "I encountered an error processing your request. Please try again."}
@@ -313,7 +319,7 @@ def chat(message, document_content=None, image_data=None, image_mime_type=None, 
 
 		except Exception as e:
 			frappe.log_error(frappe.get_traceback(), f"AI Tool Execution Error: {tool_name}")
-			return {"reply": f"I tried to {tool_name.replace('_', ' ')} but ran into an error: {str(e)}"}
+			return {"reply": f"I tried to {tool_name.replace("_", " ")} but ran into an error: {str(e)}"}
 
 	reply = response.text if response and response.text else "No response"
 
@@ -340,7 +346,7 @@ def _suggest_followups(message, reply, target_language=None):
 		)
 		if target_language:
 			prompt += f"\nWrite the suggestions in {target_language}."
-		resp = genai.GenerativeModel("gemini-2.5-flash").generate_content(
+		resp = genai.GenerativeModel("gemini-3.1-flash-lite").generate_content(
 			prompt,
 			generation_config={"max_output_tokens": 200, "temperature": 0.7},
 		)
@@ -425,7 +431,7 @@ def chat_stream(message=None, document_content=None, image_data=None, image_mime
 		parts.append("\nAssistant:")
 		return parts
 
-	chat_model = genai.GenerativeModel("gemini-2.5-flash")
+	chat_model = genai.GenerativeModel("gemini-3.1-flash-lite")
 	chat = chat_model.start_chat()
 
 	def generate():
@@ -568,8 +574,17 @@ def transcribe_audio(audio_data=None, audio_mime_type=None):
 
 	mime_type = audio_mime_type or "audio/mpeg"
 
+	api_key = frappe.conf.get("gemini_api_key") or os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
+	if not api_key:
+		frappe.throw(
+			"Transcription is not configured on this site: no Gemini API key is set. "
+			"Set `gemini_api_key` in site_config.json and reload the site, or use the microphone button for live speech-to-text."
+		)
+
+	genai.configure(api_key=api_key)
+
 	from google.generativeai import protos
-	model = genai.GenerativeModel("gemini-2.5-flash")
+	model = genai.GenerativeModel("gemini-3.1-flash-lite")
 	parts = [
 		"Transcribe the following audio recording into text. "
 		"Return only the transcribed text with no preamble, no quotes, and no commentary.",

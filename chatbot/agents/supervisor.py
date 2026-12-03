@@ -43,7 +43,7 @@ def route_message(message: str) -> tuple[str, str]:
 	if not api_key:
 		return "default", "No AI configured"
 	genai.configure(api_key=api_key)
-	model = genai.GenerativeModel("gemini-2.5-flash")
+	model = genai.GenerativeModel("gemini-3.1-flash-lite")
 	catalogue_text = "\n".join(
 		f"- {a['name']}: {a['description']}" for a in SUPERVISOR_CATALOGUE
 	)

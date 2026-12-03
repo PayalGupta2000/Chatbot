@@ -11,7 +11,7 @@ def _get_model():
 	if not _genai_configured:
 		genai.configure(api_key=frappe.conf.get("gemini_api_key"))
 		_genai_configured = True
-	return genai.GenerativeModel("gemini-2.5-flash")
+	return genai.GenerativeModel("gemini-3.1-flash-lite")
 
 
 def extract_javascript(response):

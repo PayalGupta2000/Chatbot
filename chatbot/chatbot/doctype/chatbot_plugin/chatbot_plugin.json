@@ -1,9 +1,9 @@
 {
  "actions": [],
+ "allow_rename": 0,
  "autoname": "field:plugin_name",
- "creation": "2026-09-07 14:03:04.609039",
+ "creation": "2025-01-01 00:00:00",
  "doctype": "DocType",
- "editable_grid": 1,
  "engine": "InnoDB",
  "field_order": [
   "plugin_name",
@@ -41,12 +41,10 @@
    "read_only": 1
   }
  ],
- "grid_page_length": 50,
  "icon": "fa fa-puzzle-piece",
  "idx": 1,
- "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-07 14:03:04.609039",
+ "modified": "2025-01-01 00:00:00",
  "modified_by": "Administrator",
  "module": "Chatbot",
  "name": "Chatbot Plugin",
@@ -65,8 +63,6 @@
    "write": 1
   }
  ],
- "row_format": "Dynamic",
- "rows_threshold_for_grid_search": 20,
  "sort_field": "modified",
  "sort_order": "DESC",
  "states": []
